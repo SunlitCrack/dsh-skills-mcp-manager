@@ -9,13 +9,16 @@
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver';
 import { McpManager } from './mcp.ts';
 import { SkillsManager } from './skills.ts';
+import type { SkillRegistryLike } from './skills.ts';
 export interface RoutesDeps {
     skills: SkillsManager;
     mcp: McpManager;
+    /** DSH skill registry; absent when the host does not provide one. */
+    registry?: SkillRegistryLike | undefined;
 }
 /**
  * Build every /api/dsh-skills-mcp route (exact paths).
- * @param deps - skills engine and MCP connection manager.
+ * @param deps - skills engine, MCP connection manager, and skill registry.
  * @returns the route registrations.
  */
 export declare function makeRoutes(deps: RoutesDeps): {

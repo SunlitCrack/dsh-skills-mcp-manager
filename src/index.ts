@@ -15,13 +15,20 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { McpManager } from './mcp.ts'
 import { makeRoutes } from './routes.ts'
 import { SkillsManager } from './skills.ts'
+import type { SkillRegistryLike } from './skills.ts'
 
 /** Stable cordis plugin name. */
 export const name = 'skills-mcp-manager'
 
 /** Services required before the surfaces can mount. `settings` is
  * deliberately absent: the config surface is derived from this plugin's own
- * Config schema, so a deployment without it still gets routes + MCP. */
+ * Config schema, so a deployment without it still gets routes + MCP.
+ *
+ * `skills` is deliberately absent too. `inject` declares *required*
+ * dependencies — listing it here would stop the whole panel from mounting in a
+ * deployment without the skill registry, whereas the panel is still useful
+ * (MCP, instructions, a four-root scan). The registry is read optionally via
+ * `ctx.get` instead, and its absence is reported as a non-authoritative list. */
 export const inject = ['webServer', 'tools', 'systemPrompt']
 
 /** Plugin config, validated by the same-named schemastery schema. */
@@ -60,7 +67,12 @@ export function apply(ctx: Context, config?: Config): void {
 
   const skills = new SkillsManager()
   const mcp = new McpManager(ctx)
-  const { routes } = makeRoutes({ skills, mcp })
+  // Optional dependency: `inject` leaves `skills` out so a deployment without
+  // the registry still mounts the panel. Resolve it defensively, and let the
+  // listing report a non-authoritative fallback when it is absent.
+  const registry = (ctx as unknown as { get?: (name: string) => unknown }).get?.('skills') as SkillRegistryLike | undefined
+    ?? (ctx as unknown as { skills?: SkillRegistryLike }).skills
+  const { routes } = makeRoutes({ skills, mcp, registry })
 
   let disposeSection: (() => void) | undefined
   let disposeRoutes: (() => void) | undefined
@@ -109,6 +121,8 @@ export function apply(ctx: Context, config?: Config): void {
  * routes themselves (the plugin mounts them in `apply`, this changes nothing).
  */
 export { makeRoutes } from './routes.ts'
+export { SkillsManager, getRoots } from './skills.ts'
+export type { SkillListing, SkillRegistryLike } from './skills.ts'
 export {
   deleteInstruction,
   listInstructions,

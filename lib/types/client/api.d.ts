@@ -2,7 +2,7 @@
  * Browser-side API client for the /api/dsh-skills-mcp route family. The only
  * data path the card components use — plain fetch, same origin.
  */
-import type { ImportItem, ImportResult, InstructionDetail, InstructionSlot, McpServerConfig, McpServerSummary, ScannedSkill, SkillDetail, SkillSummary } from '../protocol.ts';
+import type { ImportItem, ImportResult, InstructionDetail, InstructionSlot, McpServerConfig, McpServerSummary, ScannedSkill, SkillCatalogInfo, SkillDetail, SkillSummary } from '../protocol.ts';
 /** Error carrying the route's JSON error message. */
 export declare class SkillsMcpApiError extends Error {
     constructor(message: string);
@@ -18,6 +18,7 @@ export interface ProjectScopeInfo {
 export declare class SkillsMcpApi {
     listSkills(cwd: string): Promise<{
         items: SkillSummary[];
+        catalog?: SkillCatalogInfo;
     } & ProjectScopeInfo>;
     readSkill(path: string): Promise<SkillDetail>;
     toggleSkill(path: string, enabled: boolean): Promise<void>;

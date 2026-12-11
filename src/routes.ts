@@ -8,10 +8,12 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { statSync } from 'node:fs'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { McpManager, normalizeMcpServer, readMcpConfig, validateMcpServer, writeMcpConfig } from './mcp.ts'
 import { deleteInstruction, listInstructions, projectScopeOf, readInstruction, writeInstruction } from './instructions.ts'
 import { SkillsManager } from './skills.ts'
+import type { SkillRegistryLike } from './skills.ts'
 import { SKILLS_MCP_API } from './protocol.ts'
 import type { McpServerConfig } from './protocol.ts'
 
@@ -62,15 +64,69 @@ function queryParam(url: URL, name: string): string | undefined {
 export interface RoutesDeps {
   skills: SkillsManager
   mcp: McpManager
+  /** DSH skill registry; absent when the host does not provide one. */
+  registry?: SkillRegistryLike | undefined
 }
 
 /**
+ * Reject any `path` that is not an existing regular file, before a route hands
+ * it to a filesystem operation.
+ *
+ * Registry entries can legitimately carry no instruction file, and a resource
+ * *directory* must never reach `readSkill` (EISDIR → 500) or `deleteSkill`
+ * (recursive removal of a plugin's assets). Returns the path on success, or
+ * `null` after writing the 400 response.
+ */
+function requireSkillFile(res: ServerResponse, body: Record<string, unknown> | undefined): string | null {
+  const path = typeof body?.path === 'string' ? body.path : ''
+  if (!path) {
+    writeJson(res, 400, { ok: false, error: 'path required' })
+    return null
+  }
+  let stat
+  try {
+    stat = statSync(path)
+  } catch {
+    writeJson(res, 400, { ok: false, error: 'path does not exist: ' + path })
+    return null
+  }
+  if (!stat.isFile()) {
+    writeJson(res, 400, {
+      ok: false,
+      error: 'not a skill file: ' + path + ' (registered skills without an instruction file cannot be edited here)',
+    })
+    return null
+  }
+  return path
+}
+
+/**
+ * Whether deleting the directory that holds this `SKILL.md` is scoped to one
+ * skill.
+ *
+ * DSH's discovery rules accept a flat `<root>/SKILL.md` as a *file* skill. For
+ * that shape `dirname(path)` is the scanned root itself, so a recursive delete
+ * would remove every skill under it. The test is therefore positional: the
+ * containing directory's name must not be one of the scanned-root names.
+ */
+function isBundleDirectory(path: string): boolean {
+  if (!/(^|[\\/])SKILL\.md$/i.test(path)) return false
+  const dir = path.replace(/[\\/]SKILL\.md$/i, '')
+  const name = dir.split(/[\\/]/).pop() ?? ''
+  if (name === '' || /^[A-Za-z]:$/.test(name)) return false
+  // Scanned roots are named `skills`; a skill directory named `skills` would be
+  // indistinguishable, and refusing it is far cheaper than deleting a root.
+  return name.toLowerCase() !== 'skills'
+}
+
+
+/**
  * Build every /api/dsh-skills-mcp route (exact paths).
- * @param deps - skills engine and MCP connection manager.
+ * @param deps - skills engine, MCP connection manager, and skill registry.
  * @returns the route registrations.
  */
 export function makeRoutes(deps: RoutesDeps): { routes: WebRoute[] } {
-  const { skills, mcp } = deps
+  const { skills, mcp, registry } = deps
 
   const guard = (req: IncomingMessage, res: ServerResponse, method: string): boolean => {
     if (!isLoopbackRequest(req)) {
@@ -111,33 +167,51 @@ export function makeRoutes(deps: RoutesDeps): { routes: WebRoute[] } {
       handle('GET', SKILLS_MCP_API.skills, async (_req, res, _body, url) => {
         const cwd = queryParam(url, 'cwd')
         const scope = projectScopeOf(cwd)
+        // A caller that knows the agent scope gets the registry's merged view for
+        // that agent. The panel itself has no agent identity, so it receives both
+        // planes as separate sections rather than one list pretending to be all.
+        const agentScope = queryParam(url, 'scope')
+        const sections = agentScope !== undefined
+          ? [{ plane: 'deployment' as const, ...(await skills.listEffectiveSkills(registry, cwd, agentScope)) }]
+          : await skills.listSections(registry, cwd)
         writeJson(res, 200, ok({
-          items: skills.listSkills(cwd),
+          sections,
           projectRoot: scope?.root,
           markerFound: scope?.markerFound ?? false,
         }))
       }),
 
       handle('POST', SKILLS_MCP_API.skillRead, async (_req, res, body, _url) => {
-        const path = typeof body?.path === 'string' ? body.path : ''
-        if (!path) { writeJson(res, 400, { ok: false, error: 'path required' }); return }
+        const path = requireSkillFile(res, body)
+        if (path === null) return
         const skill = skills.readSkill(path)
         if (skill === null) { writeJson(res, 404, { ok: false, error: 'not a valid skill file: ' + path }); return }
         writeJson(res, 200, ok({ skill }))
       }),
 
       handle('POST', SKILLS_MCP_API.skillToggle, async (_req, res, body, _url) => {
-        const path = typeof body?.path === 'string' ? body.path : ''
-        if (!path) { writeJson(res, 400, { ok: false, error: 'path required' }); return }
+        const path = requireSkillFile(res, body)
+        if (path === null) return
         const enabled = body.enabled === true
         skills.setSkillEnabled(path, enabled)
         writeJson(res, 200, ok({ path, enabled }))
       }),
 
       handle('POST', SKILLS_MCP_API.skillDelete, async (_req, res, body, _url) => {
-        const path = typeof body?.path === 'string' ? body.path : ''
-        if (!path) { writeJson(res, 400, { ok: false, error: 'path required' }); return }
+        const path = requireSkillFile(res, body)
+        if (path === null) return
         const kind = body.kind === 'bundle' ? 'bundle' : 'file'
+        // A bundle may only be removed when its directory is named after the
+        // skill; otherwise `dirname(path)` could be a scanned root or a plugin's
+        // resource directory, and the recursive delete would take everything.
+        if (kind === 'bundle' && !isBundleDirectory(path)) {
+          writeJson(res, 400, {
+            ok: false,
+            error: 'refusing to delete: SKILL.md is not inside a directory named after the skill, '
+              + 'so removing it would take a whole root with it',
+          })
+          return
+        }
         const removed = skills.deleteSkill(path, kind)
         writeJson(res, 200, ok({ path, removed }))
       }),

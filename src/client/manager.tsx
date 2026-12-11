@@ -7,7 +7,7 @@
 
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { SkillsMcpApi } from './api.ts'
-import type { InstructionDetail, InstructionSlot, McpServerConfig, McpServerSummary, ScannedSkill, SkillSummary } from '../protocol.ts'
+import type { InstructionDetail, InstructionSlot, McpServerConfig, McpServerSummary, ScannedSkill, SkillSection, SkillSummary } from '../protocol.ts'
 import css from './settings-card.module.css'
 
 /** Stateless fetch client (created once per module). */
@@ -18,6 +18,9 @@ function sourceLabel(source: string): string {
   if (source === 'project-agents') return '.agents/skills'
   if (source === 'user-dsh') return '~/.dsh/skills'
   if (source === 'user-agents') return '~/.agents/skills'
+  if (source === 'custom') return 'customSkillDirs'
+  if (source === 'bundled') return '内置根'
+  if (source === 'runtime') return '插件内嵌'
   return source
 }
 
@@ -160,7 +163,7 @@ export function SkillsMcpManager(props: ManagerProps) {
 }
 
 function SkillsPanel(props: { cwd: string; refreshKey: number; onChanged: () => void; pickDirectory: () => Promise<string | null> }) {
-  const [list, setList] = useState<{ loading: boolean; items: SkillSummary[]; error: string; projectRoot: string; markerFound: boolean }>({ loading: true, items: [], error: '', projectRoot: '', markerFound: false })
+  const [list, setList] = useState<{ loading: boolean; sections: SkillSection[]; error: string; projectRoot: string; markerFound: boolean }>({ loading: true, sections: [], error: '', projectRoot: '', markerFound: false })
   const [detailName, setDetailName] = useState<string | null>(null)
   const [detail, setDetail] = useState<{ path: string; data: any } | null>(null)
   const [scan, setScan] = useState<{ dir: string; busy: boolean; items: ScannedSkill[]; selected: Record<string, boolean>; error: string; note: string }>({ dir: '', busy: false, items: [], selected: {}, error: '', note: '' })
@@ -171,18 +174,23 @@ function SkillsPanel(props: { cwd: string; refreshKey: number; onChanged: () => 
   const [enabledFilter, setEnabledFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
 
   const load = () => {
-    setList({ loading: true, items: [], error: '', projectRoot: '', markerFound: false })
+    setList({ loading: true, sections: [], error: '', projectRoot: '', markerFound: false })
     api.listSkills(props.cwd).then((r) => {
-      setList({ loading: false, items: r.items, error: '', projectRoot: r.projectRoot, markerFound: r.markerFound })
+      setList({ loading: false, sections: r.sections, error: '', projectRoot: r.projectRoot, markerFound: r.markerFound })
     }).catch((e) => {
-      setList({ loading: false, items: [], error: String((e as Error)?.message || e), projectRoot: '', markerFound: false })
+      setList({ loading: false, sections: [], error: String((e as Error)?.message || e), projectRoot: '', markerFound: false })
     })
   }
 
   useEffect(() => { load() }, [props.cwd, props.refreshKey])
 
   const toggle = (skill: SkillSummary) => {
-    setBusy(skill.path)
+    if (skill.path === '') {
+      setMsg('该技能由插件在内存中注册，无法通过改写前言启停')
+      return
+    }
+    const rowKey = skill.path
+    setBusy(rowKey)
     setMsg('')
     api.toggleSkill(skill.path, !skill.enabled).then(() => {
       setBusy('')
@@ -191,6 +199,12 @@ function SkillsPanel(props: { cwd: string; refreshKey: number; onChanged: () => 
   }
 
   const remove = (skill: SkillSummary) => {
+    // A registered skill has no instruction file (in-memory registration, or a
+    // delete, and the host route only accepts bundle/file.
+    if (skill.kind === 'registered') {
+      setMsg('该技能由插件在内存中注册，没有可删除的文件')
+      return
+    }
     if (confirmDel !== skill.path) { setConfirmDel(skill.path); return }
     setConfirmDel(null)
     setBusy(skill.path)
@@ -202,13 +216,19 @@ function SkillsPanel(props: { cwd: string; refreshKey: number; onChanged: () => 
   }
 
   const view = (skill: SkillSummary) => {
-    if (detailName === skill.path) { setDetailName(null); setDetail(null); return }
-    setDetailName(skill.path)
+    const rowKey = skill.path !== '' ? skill.path : 'registered:' + skill.name
+    if (detailName === rowKey) { setDetailName(null); setDetail(null); return }
+    setDetailName(rowKey)
     setDetail(null)
+    if (skill.path === '') {
+      // Registered skill: the registry owns the body and no file exists to read.
+      setDetail({ path: rowKey, data: { error: '该技能由插件在内存中注册，无文件可读取正文' } })
+      return
+    }
     api.readSkill(skill.path).then((data) => {
-      setDetail({ path: skill.path, data })
+      setDetail({ path: rowKey, data })
     }).catch((e) => {
-      setDetail({ path: skill.path, data: { error: String((e as Error)?.message || e) } })
+      setDetail({ path: rowKey, data: { error: String((e as Error)?.message || e) } })
     })
   }
 
@@ -254,61 +274,97 @@ function SkillsPanel(props: { cwd: string; refreshKey: number; onChanged: () => 
   }
 
   const q = query.trim().toLowerCase()
-  const filtered = list.items.filter((it) => {
+  const matchFilter = (it: SkillSummary): boolean => {
     if (q !== '' && !it.name.toLowerCase().includes(q)) return false
     if (enabledFilter === 'enabled' && !it.enabled) return false
     if (enabledFilter === 'disabled' && it.enabled) return false
     return true
-  })
-  const byLevel: Record<string, SkillSummary[]> = {}
-  filtered.forEach((it) => { (byLevel[it.level] = byLevel[it.level] || []).push(it) })
+  }
 
   const rows: ReactNode[] = []
-  // 用户级是全局兜底，固定排在项目级之前。
-  ;[['user', '用户级'], ['project', '项目级']].forEach(([level, label]) => {
-    const gs = byLevel[level as string] || []
-    if (gs.length === 0) return
+  for (const section of list.sections) {
+    const filtered = section.items.filter(matchFilter)
+    const isDeployment = section.plane === 'deployment'
+    // 每块先给一句来源说明：这两块的可信度不同，混在一起看会误判。
     rows.push(
-      <div key={'g-' + level} className={css.group}>
-        <span className={css.groupName}>{label}</span>
-        <span className={css.count}>{gs.length}</span>
+      <div key={'sec-' + section.plane} className={css.group}>
+        <span className={css.groupName}>{isDeployment ? '部署级（注册中心）' : '本机技能根（扫盘）'}</span>
+        <span className={css.count}>{filtered.length}</span>
         <span className={css.groupLine} />
       </div>,
     )
-    gs.forEach((skill) => {
-      const isBusy = busy === skill.path
+    rows.push(
+      <div key={'sec-note-' + section.plane} className={css.desc} style={{ marginBottom: 6 }}>
+        {isDeployment
+          ? (section.catalog.authoritative
+              ? '注册中心按 agent scope 返回的合并视图'
+              : '注册中心 global 层：部署级提供方（bundled 插件、内存注册）。宿主面板无 agent 身份，看不到各 preset 的本地发现')
+          : '直接扫描四个本机技能根；这些由各 agent 的 preset 层加载，宿主侧无法按 scope 查询'
+            + (section.catalog.roots
+              ? '（' + section.catalog.roots.filter((r) => r.exists).map((r) => sourceLabel(r.source)).join('、') + '）'
+              : '')}
+      </div>,
+    )
+    if (filtered.length === 0) {
+      rows.push(<div key={'sec-empty-' + section.plane} className={css.desc} style={{ marginBottom: 8 }}>（无匹配）</div>)
+    }
+    const byLevel: Record<string, SkillSummary[]> = {}
+    filtered.forEach((it) => { (byLevel[it.level] = byLevel[it.level] || []).push(it) })
+    // 用户级是全局兜底，固定排在项目级之前。
+    ;[['user', '用户级'], ['project', '项目级']].forEach(([level, label]) => {
+      const gs = byLevel[level as string] || []
+      if (gs.length === 0) return
       rows.push(
-        <div key={skill.path} className={css.row}>
-          <span className={`${css.iconSlot} ${css.icoSkill}`}>{slotText(skill.name)}</span>
-          <div className={css.main} style={{ cursor: 'pointer' }} onClick={() => { view(skill) }}>
-            <div className={css.name}>{skill.name}{skill.enabled ? '' : ' （已禁用）'}</div>
-            {skill.description ? <div className={css.desc}>{skill.description}</div> : null}
-          </div>
-          <span className={css.badge}>{sourceLabel(skill.source)}</span>
-          <Switch on={skill.enabled} busy={isBusy} title={skill.enabled ? '点击禁用' : '点击启用'} onToggle={() => { toggle(skill) }} />
-          <button type="button" className={css.btn} onClick={() => { view(skill) }}>{detailName === skill.path ? '收起' : '详情'}</button>
-          <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={isBusy} onClick={() => { remove(skill) }}>{confirmDel === skill.path ? '确认删除?' : '删除'}</button>
+        <div key={'g-' + section.plane + '-' + level} className={css.group}>
+          <span className={css.groupName}>{label}</span>
+          <span className={css.count}>{gs.length}</span>
+          <span className={css.groupLine} />
         </div>,
       )
-      if (detailName === skill.path) {
-        const entry = detail
-        const d = (entry && entry.path === skill.path) ? entry.data : null
+      gs.forEach((skill) => {
+        // Registered skills have no path; key by name so the row is still stable.
+        const rowKey = skill.path !== '' ? skill.path : 'registered:' + section.plane + ':' + skill.name
+        const isBusy = busy === rowKey
         rows.push(
-          <div key={skill.path + '-detail'} className={css.detail}>
-            {d === null
-              ? <div>加载中…</div>
-              : d && d.error
-                ? <div>{d.error}</div>
-                : <div>
-                    <div className={css.name}>{d.description || skill.description}</div>
-                    {d.whenToUse ? <div className={css.desc}>When to use: {d.whenToUse}</div> : null}
-                    <pre className={css.pre}>{d.content || ''}</pre>
-                  </div>}
+          <div key={rowKey} className={css.row}>
+            <span className={`${css.iconSlot} ${css.icoSkill}`}>{slotText(skill.name)}</span>
+            <div className={css.main} style={{ cursor: 'pointer' }} onClick={() => { view(skill) }}>
+              <div className={css.name}>{skill.name}{skill.enabled ? '' : ' （已禁用）'}</div>
+              {skill.description ? <div className={css.desc}>{skill.description}</div> : null}
+            </div>
+            <span className={css.badge}>{sourceLabel(skill.source)}</span>
+            {skill.kind === 'registered'
+              ? <span className={css.badge}>无指令文件</span>
+              : null}
+            {skill.kind === 'registered'
+              ? null
+              : <Switch on={skill.enabled} busy={isBusy} title={skill.enabled ? '点击禁用' : '点击启用'} onToggle={() => { toggle(skill) }} />}
+            <button type="button" className={css.btn} onClick={() => { view(skill) }}>{detailName === rowKey ? '收起' : '详情'}</button>
+            {skill.kind === 'registered'
+              ? null
+              : <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={isBusy} onClick={() => { remove(skill) }}>{confirmDel === rowKey ? '确认删除?' : '删除'}</button>}
           </div>,
         )
-      }
+        if (detailName === rowKey) {
+          const entry = detail
+          const d = (entry && entry.path === rowKey) ? entry.data : null
+          rows.push(
+            <div key={rowKey + '-detail'} className={css.detail}>
+              {d === null
+                ? <div>加载中…</div>
+                : d && d.error
+                  ? <div>{d.error}</div>
+                  : <div>
+                      <div className={css.name}>{d.description || skill.description}</div>
+                      {d.whenToUse ? <div className={css.desc}>When to use: {d.whenToUse}</div> : null}
+                      <pre className={css.pre}>{d.content || ''}</pre>
+                    </div>}
+            </div>,
+          )
+        }
+      })
     })
-  })
+  }
 
   return (
     <div className={css.panel}>
@@ -362,7 +418,7 @@ function SkillsPanel(props: { cwd: string; refreshKey: number; onChanged: () => 
         {list.error ? <div className={css.error}>{list.error}</div> : null}
         {list.loading
           ? <div>加载中…</div>
-          : (filtered.length === 0 ? <div>{list.items.length === 0 ? '没有发现技能' : '没有匹配的技能'}</div> : rows)}
+          : (rows.length === 0 ? <div>没有发现技能</div> : rows)}
       </div>
     </div>
   )

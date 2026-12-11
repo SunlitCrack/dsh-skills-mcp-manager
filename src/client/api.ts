@@ -4,7 +4,7 @@
  */
 
 import { SKILLS_MCP_API } from '../protocol.ts'
-import type { ImportItem, ImportResult, InstructionDetail, InstructionSlot, McpServerConfig, McpServerSummary, ScannedSkill, SkillDetail, SkillSummary } from '../protocol.ts'
+import type { ImportItem, ImportResult, InstructionDetail, InstructionSlot, McpServerConfig, McpServerSummary, ScannedSkill, SkillDetail, SkillSection, SkillSummary } from '../protocol.ts'
 
 /** Error carrying the route's JSON error message. */
 export class SkillsMcpApiError extends Error {
@@ -54,10 +54,10 @@ export interface ProjectScopeInfo {
 
 /** The browser half's only data entry point. */
 export class SkillsMcpApi {
-  async listSkills(cwd: string): Promise<{ items: SkillSummary[] } & ProjectScopeInfo> {
+  async listSkills(cwd: string): Promise<{ sections: SkillSection[] } & ProjectScopeInfo> {
     const q = cwd ? '?cwd=' + encodeURIComponent(cwd) : ''
-    const body = await get<{ ok: boolean; items: SkillSummary[]; projectRoot?: string; markerFound?: boolean }>(SKILLS_MCP_API.skills + q)
-    return { items: body.items, projectRoot: body.projectRoot ?? '', markerFound: body.markerFound ?? false }
+    const body = await get<{ ok: boolean; sections?: SkillSection[]; projectRoot?: string; markerFound?: boolean }>(SKILLS_MCP_API.skills + q)
+    return { sections: body.sections ?? [], projectRoot: body.projectRoot ?? '', markerFound: body.markerFound ?? false }
   }
 
   async readSkill(path: string): Promise<SkillDetail> {
