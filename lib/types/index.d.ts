@@ -12,11 +12,7 @@ import z from 'schemastery';
 export declare const name = "skills-mcp-manager";
 /** Services required before the surfaces can mount. `settings` is
  * deliberately absent: the config surface is derived from this plugin's own
- * Config schema, so a deployment without it still gets routes + MCP.
- *
- * `skills` is required for the authoritative listing; the manager still falls
- * back to scanning the four known roots if the registry is absent, which is why
- * the listing reports `authoritative` rather than silently degrading. */
+ * Config schema, so a deployment without it still gets routes + MCP. */
 export declare const inject: string[];
 /** Plugin config, validated by the same-named schemastery schema. */
 export interface Config {
