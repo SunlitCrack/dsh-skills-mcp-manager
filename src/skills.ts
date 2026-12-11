@@ -175,7 +175,21 @@ export class SkillsManager {
     return items
   }
 
-  /** List skills across project and/or user roots, de-duplicated by path. */
+  /**
+   * List skills from the four local roots, de-duplicated by path.
+   *
+   * Scope is deliberately file-system only: this manager shows the skills the
+   * user wrote or copied into a skill root, not the ones DSH or a plugin ships.
+   * Skills registered in memory by a plugin (`source: 'bundled'`) and DSH's own
+   * bundled roots live outside these directories, so they are absent by
+   * construction rather than by a filter that could drift.
+   *
+   * A previous revision switched this to `ctx.skills.snapshot()`. That was
+   * reverted on purpose: the registry reports the deployment-plane catalog,
+   * which is the opposite of what this panel is for, and it also maps skills
+   * without an instruction file to their resource directory, which the delete
+   * route would then remove.
+   */
   listSkills(cwd?: string): SkillSummary[] {
     const roots = getRoots()
     const scans: Array<{ path: string; source: SkillSource }> = []
